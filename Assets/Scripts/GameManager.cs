@@ -1,105 +1,140 @@
 using UnityEngine;
 using UnityEngine.SceneManagement;
 using TMPro;
+using UnityEngine.UI;
 
-// Oyunun puanını, hedef puanı ve arayüz mesajlarını yöneten sınıf.
-// Her seviye sahnesinde bir tane GameManager nesnesi bulunur.
 public class GameManager : MonoBehaviour
 {
-    // Diğer scriptlerin (PlayerController gibi) GameManager'a kolayca erişmesi için
-    // statik referans (basit singleton yapısı).
-    public static GameManager instance;
+    public static GameManager Instance { get; private set; }
+    public static bool IsGameOver { get; private set; }
+    public static bool IsPaused { get; private set; }
+    [SerializeField] private int targetScore = 30;
+    [SerializeField] private int enemiesRequired = 3;
+    [SerializeField] private float timeLimit = 180f;
+    [SerializeField] private PlayerController player;
+    [SerializeField] private TMP_Text scoreText, targetText, timerText, enemyText, stateText;
+    [SerializeField] private Button restartButton;
+    [SerializeField] private GameObject pausePanel;
+    [SerializeField] private Button resumeButton, mainMenuButton;
+    private int score, defeatedEnemies;
+    private float timeRemaining;
+    private bool ended, paused;
 
-    // Bu seviyede ulaşılması gereken puan (Inspector'dan 30 / 50 / 70 olarak ayarlanır).
-    public int targetScore = 30;
-
-    // Arayüzdeki metin alanları (Inspector'dan atanır).
-    public TextMeshProUGUI scoreText;    // "Puan: X" yazısı
-    public TextMeshProUGUI targetText;   // "Hedef: Y" yazısı
-    public TextMeshProUGUI messageText;  // Bilgi / uyarı mesajları
-
-    // Oyuncunun mevcut puanı. Dışarıdan doğrudan değiştirilemez (private).
-    private int score;
-
-    // Sahne yüklendiğinde Start'tan önce çalışır.
     private void Awake()
     {
-        // Bu sahnedeki GameManager'ı statik referansa atıyoruz.
-        instance = this;
-
-        // Önceki seviyede oyun durdurulmuş olabilir (timeScale = 0), bu yüzden zamanı normale döndürüyoruz.
+        Instance = this;
+        IsGameOver = false;
+        IsPaused = false;
+        paused = false;
         Time.timeScale = 1f;
-
-        // Her sahnede yeni bir GameManager olduğu için puan burada sıfırlanıyor.
-        score = 0;
+        timeRemaining = timeLimit;
     }
-
-    // İlk karede bir kez çalışır; arayüzü başlangıç haline getirir.
     private void Start()
     {
-        // Referans atanmamışsa NullReferenceException oluşmasın diye null kontrolü yapılıyor.
-        if (targetText != null) targetText.text = "Hedef: " + targetScore;
-
-        // Başlangıçta mesaj alanını temizle.
-        ShowMessage("");
-
-        // Puan yazısını ilk kez güncelle.
-        UpdateUI();
+        if (player == null) player = FindFirstObjectByType<PlayerController>();
+        if (targetText != null) targetText.text = "HEDEF  " + targetScore;
+        if (restartButton != null) restartButton.onClick.AddListener(RestartLevel);
+        if (resumeButton != null) resumeButton.onClick.AddListener(ResumeGame);
+        if (mainMenuButton != null) mainMenuButton.onClick.AddListener(ReturnToMainMenu);
+        RefreshHud();
+        if (stateText != null) stateText.gameObject.SetActive(false);
+        if (pausePanel != null) pausePanel.SetActive(false);
     }
-
-    // Puan ekler veya çıkarır (yeşil için +10, kırmızı için -5 gönderilir).
+    private void Update()
+    {
+        if (Input.GetKeyDown(KeyCode.R) && ended) { RestartLevel(); return; }
+        if (ended) return;
+        if (Input.GetKeyDown(KeyCode.Escape)) TogglePause();
+        if (paused) return;
+        timeRemaining -= Time.deltaTime;
+        if (timerText != null) timerText.text = "SÜRE  " + Mathf.CeilToInt(Mathf.Max(0f, timeRemaining));
+        if (timeRemaining <= 0f) EndGame(false, "GAME OVER\nSüre doldu!");
+    }
     public void AddScore(int amount)
     {
-        // Puan değişmeden önce hedefe ulaşılmış mıydı, onu saklıyoruz.
-        bool hedefeUlasmisti = HasEnoughScore();
-
-        // Puanı güncelle.
-        score += amount;
-        UpdateUI();
-
-        // Hedefe ilk ulaştığım anda çıkışın yerini hatırlatıyorum.
-        if (!hedefeUlasmisti && HasEnoughScore())
-            ShowMessage("Hedef tamam! Çıkış kapısına git.");
-        // Kırmızı nesne yüzünden hedefin altına düşülürse oyuncu uyarılır.
-        else if (hedefeUlasmisti && !HasEnoughScore())
-            ShowMessage("Hedef puanın altına düştün. Yeşil nesne topla.");
+        if (ended) return;
+        score = Mathf.Max(0, score + amount);
+        RefreshHud();
+        CheckVictory();
     }
-
-    // Ekrandaki puan metnini günceller.
-    private void UpdateUI()
+    public void RegisterEnemyDefeated()
     {
-        if (scoreText != null) scoreText.text = "Puan: " + score;
+        if (ended) return;
+        defeatedEnemies++;
+        RefreshHud();
+        CheckVictory();
     }
-
-    // Puanın hedefe ulaşıp ulaşmadığını döndürür (çıkış kapısı bu kontrolü kullanır).
-    public bool HasEnoughScore()
+    public void TogglePause()
     {
-        return score >= targetScore;
+        if (ended) return;
+        paused = !paused;
+        IsPaused = paused;
+        Time.timeScale = paused ? 0f : 1f;
+        Cursor.lockState = paused ? CursorLockMode.None : CursorLockMode.Locked;
+        Cursor.visible = paused;
+        if (pausePanel != null) pausePanel.SetActive(paused);
     }
-
-    // Mesaj alanına verilen yazıyı yazar.
-    public void ShowMessage(string message)
+    public void ResumeGame()
     {
-        if (messageText != null) messageText.text = message;
+        if (!paused) return;
+        TogglePause();
     }
-
-    // Çıkış alanında yeterli puanla çağrılır; sonraki seviyeye geçer ya da oyunu bitirir.
-    public void CompleteLevel()
+    public void ReturnToMainMenu()
     {
-        // Sahneler Build Settings'te Level1, Level2, Level3 sırasıyla duruyor.
-        // Mevcut sahnenin sıra numarasına 1 ekleyerek sonraki sahneyi buluyoruz.
-        int next = SceneManager.GetActiveScene().buildIndex + 1;
-
-        // Build Settings'te sonraki bir sahne varsa onu yükle.
-        if (next < SceneManager.sceneCountInBuildSettings)
-            SceneManager.LoadScene(next);
-        else
+        Time.timeScale = 1f;
+        IsPaused = false;
+        SceneManager.LoadScene("MainMenu");
+    }
+    private void CheckVictory()
+    {
+        if (score >= targetScore && defeatedEnemies >= enemiesRequired) EndGame(true, "VICTORY\nBölüm tamamlandı!");
+    }
+    private void RefreshHud()
+    {
+        if (scoreText != null) scoreText.text = "SKOR  " + score;
+        if (enemyText != null) enemyText.text = "HEDEFLER  " + Mathf.Min(defeatedEnemies, enemiesRequired) + "/" + enemiesRequired;
+    }
+    private void ShowState(string message)
+    {
+        if (stateText == null) return;
+        stateText.text = message;
+        stateText.gameObject.SetActive(true);
+    }
+    public void EndGame(bool victory, string message)
+    {
+        if (ended) return;
+        ended = true;
+        IsGameOver = true;
+        paused = false;
+        IsPaused = false;
+        if (pausePanel != null) pausePanel.SetActive(false);
+        Cursor.lockState = CursorLockMode.None;
+        Cursor.visible = true;
+        if (player != null) player.SetInputEnabled(false);
+        if (restartButton != null) restartButton.gameObject.SetActive(true);
+        ShowState(message + "\nR tuşu veya Restart ile yeniden başla");
+        if (victory)
         {
-            // Sonraki sahne yoksa bu son seviyedir: bitiş mesajı gösterilir.
-            ShowMessage("Oyunu Tamamladınız!");
-
-            // Son bölüm bitince topun ve fizik nesnelerinin hareketi duruyor.
-            Time.timeScale = 0f;
+            int next = SceneManager.GetActiveScene().buildIndex + 1;
+            if (next < SceneManager.sceneCountInBuildSettings)
+            {
+                ShowState("VICTORY!\nSonraki bölüme geçiliyor...");
+                StartCoroutine(LoadNextLevel(next));
+            }
+            else ShowState("VICTORY! TÜM BÖLÜMLER TAMAMLANDI\nR tuşu veya Restart ile yeniden başla");
         }
+    }
+    private System.Collections.IEnumerator LoadNextLevel(int buildIndex)
+    {
+        yield return new WaitForSecondsRealtime(1.8f);
+        Time.timeScale = 1f;
+        SceneManager.LoadScene(buildIndex);
+    }
+    public void RestartLevel()
+    {
+        Time.timeScale = 1f;
+        IsGameOver = false;
+        IsPaused = false;
+        SceneManager.LoadScene(SceneManager.GetActiveScene().buildIndex);
     }
 }
